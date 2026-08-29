@@ -1,21 +1,48 @@
+import io
+from github import Github
 import pandas as pd
 import streamlit as st
 
-DATA_FILE = "my_garage_db.csv"
+st.title("🏎️ Personal Garage & Spec Comparison")
+
+# GitHub configuration from Secrets
+GITHUB_TOKEN = st.secrets["GITHUB_TOKEN"]
+REPO_NAME = st.secrets["REPO_NAME"]
+FILE_PATH = "my_garage_db.csv"
 
 
-def load_data():
+def get_data_from_github():
+  g = Github(GITHUB_TOKEN)
+  repo = g.get_repo(REPO_NAME)
   try:
-    return pd.read_csv(DATA_FILE)
-  except FileNotFoundError:
-    return pd.DataFrame(
+    file_content = repo.get_contents(FILE_PATH)
+    csv_data = file_content.decoded_content.decode("utf-8")
+    df = pd.read_csv(io.StringIO(csv_data))
+    return df, file_content.sha
+  except Exception:
+    df = pd.DataFrame(
         columns=["Car Name", "Horsepower", "Torque (Nm)", "0-100 km/h", "Price"]
     )
+    return df, None
 
 
-df = load_data()
+def save_data_to_github(df, commit_message):
+  g = Github(GITHUB_TOKEN)
+  repo = g.get_repo(REPO_NAME)
+  csv_buffer = io.StringIO()
+  df.to_csv(csv_buffer, index=False)
+  new_content = csv_buffer.getvalue()
 
-st.title("🏎️ Personal Garage & Spec Comparison")
+  try:
+    file_content = repo.get_contents(FILE_PATH)
+    repo.update_file(
+        FILE_PATH, commit_message, new_content, file_content.sha
+    )
+  except Exception:
+    repo.create_file(FILE_PATH, commit_message, new_content)
+
+
+df, sha = get_data_from_github()
 
 menu = st.sidebar.selectbox(
     "Navigation",
@@ -27,15 +54,11 @@ if menu == "Add New Car":
   st.subheader("Add Vehicle Specifications")
   with st.form("car_form"):
     name = st.text_input("Car Make & Model (e.g. BMW M4)")
-
-    # Allows decimals for performance figures
     hp = st.number_input("Horsepower (BHP)", min_value=0.0, step=1.0)
     torque = st.number_input("Torque (Nm)", min_value=0.0, step=1.0)
     zero_hundred = st.number_input(
         "0-100 km/h Time (sec)", min_value=0.0, step=0.1, format="%.2f"
     )
-
-    # st.text_input lets you type letters, symbols like ₹ / $, or decimals
     price = st.text_input(
         "Price (e.g., ₹ 1.55 Crore, $79,100, or 5.53 Lakh)", value=""
     )
@@ -49,21 +72,20 @@ if menu == "Add New Car":
           "0-100 km/h": zero_hundred,
           "Price": price,
       }])
-      df = pd.concat([df, new_car], ignore_index=True)
-      df.to_csv(DATA_FILE, index=False)
-      st.success(f"{name} added to your database!")
+
+      updated_df = pd.concat([df, new_car], ignore_index=True)
+      save_data_to_github(updated_df, f"Add car: {name}")
+      st.success(f"{name} saved permanently to your garage!")
       st.rerun()
 
 # 2. COMPARE CARS
 elif menu == "Compare Cars":
   st.subheader("Side-by-Side Head-to-Head")
-  if not df.empty:
+  if not df.empty and "Car Name" in df.columns:
     selected_cars = st.multiselect(
         "Select vehicles to compare:",
-        df["Car Name"].unique(),
-        default=df["Car Name"].unique()[:2]
-        if len(df) >= 2
-        else df["Car Name"].unique(),
+        df["Car Name"].dropna().unique(),
+        default=list(df["Car Name"].dropna().unique()[:2]),
     )
 
     if selected_cars:
@@ -80,15 +102,15 @@ elif menu == "View Full Database":
 # 4. DELETE CAR
 elif menu == "Delete Car":
   st.subheader("Remove Vehicle from Database")
-  if not df.empty:
+  if not df.empty and "Car Name" in df.columns:
     car_to_delete = st.selectbox(
-        "Select the machine you want to remove:", df["Car Name"].unique()
+        "Select the machine you want to remove:", df["Car Name"].dropna().unique()
     )
 
     if st.button(f"Delete {car_to_delete}"):
-      df = df[df["Car Name"] != car_to_delete]
-      df.to_csv(DATA_FILE, index=False)
-      st.success(f"{car_to_delete} removed from your garage!")
+      updated_df = df[df["Car Name"] != car_to_delete]
+      save_data_to_github(updated_df, f"Delete car: {car_to_delete}")
+      st.success(f"{car_to_delete} removed from garage!")
       st.rerun()
   else:
     st.info("Your database is currently empty.")
